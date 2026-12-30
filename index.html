@@ -1,0 +1,1494 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Новогодний Пакман</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: radial-gradient(circle at 50% 0%, #0b1a3a 0%, #050810 70%);
+    min-height: 100vh;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    font-family: 'Trebuchet MS', sans-serif;
+    overflow: hidden;
+    touch-action: none;
+  }
+  h1 { color: #fff; font-size: 22px; margin-bottom: 8px; text-shadow: 0 0 10px #4af, 0 0 20px #e33; letter-spacing: 2px; }
+  #score { color: #ffd700; font-size: 18px; margin-bottom: 10px; text-shadow: 0 0 8px #ffd700; }
+  canvas { border-radius: 12px; box-shadow: 0 0 30px rgba(80,160,255,.4), 0 0 60px rgba(255,80,80,.25); max-width: 95vw; max-height: 70vh; background: #000; }
+  #msg { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; background: rgba(5,8,16,.88); color: #fff; text-align: center; z-index: 10; }
+  #msg h2 { font-size: 32px; margin-bottom: 16px; }
+  #msg button { padding: 12px 28px; font-size: 18px; border: none; border-radius: 30px; background: linear-gradient(135deg, #e33, #f90); color: #fff; cursor: pointer; font-weight: bold; box-shadow: 0 0 20px rgba(255,120,0,.6); }
+  .snow { position: fixed; top: -10px; color: #fff; pointer-events: none; animation: fall linear infinite; opacity: .8; z-index: 1; }
+  @keyframes fall { to { transform: translateY(105vh) rotate(360deg); } }
+  #musicBtn { position: fixed; top: 10px; right: 10px; z-index: 20; width: 44px; height: 44px; border-radius: 50%; border: none; background: linear-gradient(135deg, #e33, #f90); color: #fff; font-size: 20px; cursor: pointer; box-shadow: 0 0 15px rgba(255,120,0,.7); }
+</style>
+</head>
+<body>
+<h1>🎄 НОВОГОДНИЙ ПАКМАН 🎅</h1>
+<div id="score">Очки: 0</div>
+<canvas id="game"></canvas>
+<button id="musicBtn" title="Вкл/выкл музыку">🎵</button>
+<div id="msg">
+  <h2 id="msgTitle"></h2>
+  <button onclick="restart()">🎁 Новый лабиринт 🎁</button>
+</div>
+
+<script>
+// ===== Снег в HTML (фон) =====
+for (var i = 0; i < 40; i++) {
+  var sn = document.createElement('div');
+  sn.className = 'snow';
+  sn.textContent = ['❄','❅','❆','*'][i % 4];
+  sn.style.left = Math.random() * 100 + 'vw';
+  sn.style.fontSize = (8 + Math.random() * 14) + 'px';
+  sn.style.animationDuration = (4 + Math.random() * 6) + 's';
+  sn.style.animationDelay = (-Math.random() * 10) + 's';
+  document.body.appendChild(sn);
+}
+
+var canvas = document.getElementById('game');
+var ctx = canvas.getContext('2d');
+var COLS = 19, ROWS = 21;
+var TILE = 28;
+canvas.width = COLS * TILE;
+canvas.height = ROWS * TILE;
+
+var PLAY_MIN_X = 1, PLAY_MAX_X = 17;
+var PLAY_MIN_Y = 1, PLAY_MAX_Y = 17;
+
+var grid = [];
+var spawnData = { pacman: {x:9, y:13}, ghosts: [] };
+var pacman, ghosts, apples, battleApples, gifts, score, gameOver, win;
+
+var PAC_SPEED = 0.055;
+var GHOST_SPEED = 0.038;
+var FRIGHT_SPEED_MULT = 0.45;
+var FRIGHT_TIME = 8;
+var GHOST_RESPAWN_TIME = 10;
+var APPLE_SPAWN_INTERVAL = 8;
+var APPLE_LIFETIME = 12;
+var APPLE_SCORE = 100;
+
+var BATTLE_APPLE_SPAWN_INTERVAL = 16;
+var BATTLE_APPLE_LIFETIME = 10;
+var BATTLE_APPLE_KILL_SCORE = 200;
+
+var GIFT_SPAWN_INTERVAL = 14;
+var GIFT_LIFETIME = 12;
+
+var PAC_SPEED_BOOST_MULT = 1.8;
+
+var GHOST_COLLISION_DIST = 0.85;
+var GHOST_SLOW_DURATION = 10;
+var GHOST_SLOW_MULT = 0.4;
+
+var lastFrameTime = 0;
+
+var SCATTER_CORNERS = [
+  {x: 17, y: 1},
+  {x: 1,  y: 1},
+  {x: 17, y: 17},
+  {x: 1,  y: 17}
+];
+
+var ghostModes = ['scatter','scatter','scatter','scatter'];
+var modeTimer = 0;
+var modeScheduleIdx = 0;
+var modeSchedule = [7, 20, 7, 20, 5, 20, 5, 1e9];
+
+var frightenedTimer = 0;
+var ghostEatenFlash = 0;
+var appleSpawnTimer = 0;
+var battleAppleSpawnTimer = 0;
+var giftSpawnTimer = 0;
+
+var pacmanSpeedBoostTimer = 0;
+var ghostFreezeTimer = 0;
+
+var eventMessage = '';
+var eventMessageTimer = 0;
+var eventMessageColor = '#ffcc00';
+
+// ============ НОВОГОДНИЙ ДЕКОР ============
+// Снежинки на канвасе
+var canvasSnow = [];
+for (var cs = 0; cs < 60; cs++) {
+  canvasSnow.push({
+    x: Math.random() * canvas.width,
+    y: Math.random() * canvas.height,
+    r: 1 + Math.random() * 2,
+    vy: 0.3 + Math.random() * 1.0,
+    vx: -0.2 + Math.random() * 0.4,
+    a: 0.4 + Math.random() * 0.6,
+    ch: ['❄','*','·','✦'][Math.floor(Math.random()*4)]
+  });
+}
+
+// Звёзды на фоне
+var stars = [];
+for (var st = 0; st < 30; st++) {
+  stars.push({
+    x: Math.random() * canvas.width,
+    y: Math.random() * canvas.height,
+    r: 0.5 + Math.random() * 1.2,
+    tw: Math.random() * Math.PI * 2
+  });
+}
+
+// Гирлянда — лампочки по краям
+var garland = [];
+var garlandColors = ['#ff4444', '#44ff88', '#44aaff', '#ffcc00', '#ff66cc'];
+for (var gx = 0; gx < COLS; gx++) {
+  garland.push({ x: gx, y: -1, color: garlandColors[gx % 5], phase: Math.random() * Math.PI * 2, edge: 'top' });
+}
+for (var gx2 = 0; gx2 < COLS; gx2++) {
+  garland.push({ x: gx2, y: ROWS, color: garlandColors[(gx2+2) % 5], phase: Math.random() * Math.PI * 2, edge: 'bottom' });
+}
+
+// ============ МУЗЫКА (Jingle Bells) ============
+var audioCtx = null;
+var musicPlaying = false;
+var musicTimer = null;
+var musicNoteIdx = 0;
+
+// Jingle Bells — ноты (частота, длительность в долях)
+var jingleMelody = [
+  // E E E
+  [659.25, 1], [659.25, 1], [659.25, 2],
+  // E E E
+  [659.25, 1], [659.25, 1], [659.25, 2],
+  // E G C D E
+  [659.25, 1], [783.99, 1], [523.25, 1.5], [587.33, 0.5], [659.25, 2],
+  // F F F F
+  [698.46, 1], [698.46, 1], [698.46, 1], [698.46, 1],
+  // F E E E
+  [698.46, 0.75], [659.25, 0.75], [659.25, 0.5], [659.25, 0.5],
+  // E D D E
+  [659.25, 0.5], [587.33, 0.5], [587.33, 1], [659.25, 2],
+  // D G
+  [587.33, 1.5], [392.00, 2]
+];
+var jingleBass = [
+  [130.81, 6], [130.81, 6], [261.63, 5.5], [174.61, 4.5],
+  [174.61, 4.5], [130.81, 3], [174.61, 4]
+];
+
+function startMusic() {
+  if (!audioCtx) {
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    } catch(e) { return; }
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  musicPlaying = true;
+  musicNoteIdx = 0;
+  scheduleNextNote();
+}
+
+function scheduleNextNote() {
+  if (!musicPlaying) return;
+  if (musicNoteIdx >= jingleMelody.length) {
+    musicNoteIdx = 0;
+    // пауза между повторами
+    musicTimer = setTimeout(scheduleNextNote, 1200);
+    return;
+  }
+  var note = jingleMelody[musicNoteIdx];
+  var freq = note[0];
+  var dur = note[1] * 0.22; // секунд на долю
+
+  var osc = audioCtx.createOscillator();
+  var gain = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.08, audioCtx.currentTime + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur * 0.9);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + dur);
+
+  musicNoteIdx++;
+  musicTimer = setTimeout(scheduleNextNote, dur * 1000);
+}
+
+function stopMusic() {
+  musicPlaying = false;
+  if (musicTimer) clearTimeout(musicTimer);
+}
+
+document.getElementById('musicBtn').addEventListener('click', function() {
+  if (musicPlaying) {
+    stopMusic();
+    this.textContent = '🔇';
+  } else {
+    startMusic();
+    this.textContent = '🎵';
+  }
+});
+
+// Первый запуск музыки после первого действия пользователя
+var musicStarted = false;
+function tryStartMusic() {
+  if (!musicStarted) {
+    musicStarted = true;
+    setTimeout(startMusic, 300);
+  }
+}
+
+// ============ ГЕНЕРАТОР ЛАБИРИНТА ============
+function generateMaze() {
+  var m = [];
+  for (var y = 0; y < ROWS; y++) {
+    var row = [];
+    for (var x = 0; x < COLS; x++) row.push(1);
+    m.push(row);
+  }
+  var cellsX = Math.floor((PLAY_MAX_X - PLAY_MIN_X) / 2) + 1;
+  var cellsY = Math.floor((PLAY_MAX_Y - PLAY_MIN_Y) / 2) + 1;
+  var visited = [];
+  for (var j = 0; j < cellsY; j++) {
+    var r = [];
+    for (var i = 0; i < cellsX; i++) r.push(false);
+    visited.push(r);
+  }
+  var stack = [];
+  var startI = Math.floor(cellsX / 2);
+  var startJ = Math.floor(cellsY / 2);
+  visited[startJ][startI] = true;
+  m[PLAY_MIN_Y + startJ*2][PLAY_MIN_X + startI*2] = 0;
+  stack.push({i: startI, j: startJ});
+  var dirs = [{di:1,dj:0},{di:-1,dj:0},{di:0,dj:1},{di:0,dj:-1}];
+  while (stack.length > 0) {
+    var cur = stack[stack.length - 1];
+    var neighbors = [];
+    for (var d = 0; d < 4; d++) {
+      var ni = cur.i + dirs[d].di;
+      var nj = cur.j + dirs[d].dj;
+      if (ni >= 0 && ni < cellsX && nj >= 0 && nj < cellsY && !visited[nj][ni]) {
+        neighbors.push({i: ni, j: nj, di: dirs[d].di, dj: dirs[d].dj});
+      }
+    }
+    if (neighbors.length === 0) { stack.pop(); continue; }
+    var pick = neighbors[Math.floor(Math.random() * neighbors.length)];
+    m[PLAY_MIN_Y + cur.j*2 + pick.dj][PLAY_MIN_X + cur.i*2 + pick.di] = 0;
+    m[PLAY_MIN_Y + pick.j*2][PLAY_MIN_X + pick.i*2] = 0;
+    visited[pick.j][pick.i] = true;
+    stack.push({i: pick.i, j: pick.j});
+  }
+  for (var wy = PLAY_MIN_Y + 1; wy <= PLAY_MAX_Y - 1; wy += 2) {
+    for (var wx = PLAY_MIN_X; wx <= PLAY_MAX_X; wx++) {
+      if (m[wy][wx] === 1 && m[wy][wx-1] === 0 && m[wy][wx+1] === 0) {
+        if (Math.random() < 0.45) m[wy][wx] = 0;
+      }
+    }
+  }
+  for (var wx2 = PLAY_MIN_X + 1; wx2 <= PLAY_MAX_X - 1; wx2 += 2) {
+    for (var wy2 = PLAY_MIN_Y; wy2 <= PLAY_MAX_Y; wy2++) {
+      if (m[wy2][wx2] === 1 && m[wy2-1][wx2] === 0 && m[wy2+1][wx2] === 0) {
+        if (Math.random() < 0.45) m[wy2][wx2] = 0;
+      }
+    }
+  }
+  for (var xb = 0; xb < COLS; xb++) m[0][xb] = 1;
+  for (var xb2 = 0; xb2 < COLS; xb2++) m[18][xb2] = 1;
+  for (var yb = 0; yb < ROWS; yb++) m[yb][0] = 1;
+  for (var yb2 = 0; yb2 < ROWS; yb2++) m[yb2][COLS-1] = 1;
+  for (var xb3 = 0; xb3 < COLS; xb3++) {
+    m[19][xb3] = 0;
+    m[20][xb3] = 0;
+  }
+  return m;
+}
+
+function initGrid() {
+  var m = generateMaze();
+  grid = [];
+  for (var y = 0; y < ROWS; y++) {
+    var row = [];
+    for (var x = 0; x < COLS; x++) row.push(m[y][x]);
+    grid.push(row);
+  }
+  var walkables = [];
+  for (var y2 = PLAY_MIN_Y; y2 <= PLAY_MAX_Y; y2++) {
+    for (var x2 = PLAY_MIN_X; x2 <= PLAY_MAX_X; x2++) {
+      if (grid[y2][x2] === 0) walkables.push({x: x2, y: y2});
+    }
+  }
+  var bottomThreshold = 12;
+  var bottom = walkables.filter(function(c){ return c.y >= bottomThreshold; });
+  if (bottom.length === 0) bottom = walkables;
+  var pacSpawn = bottom[Math.floor(Math.random() * bottom.length)];
+  var top = walkables.filter(function(c){
+    return c.y < bottomThreshold && !(c.x === pacSpawn.x && c.y === pacSpawn.y);
+  });
+  if (top.length < 4) {
+    top = walkables.filter(function(c){ return !(c.x === pacSpawn.x && c.y === pacSpawn.y); });
+  }
+  top.sort(function(a,b){ return a.x - b.x; });
+  var ghostSpawns = [];
+  for (var g = 0; g < 4; g++) {
+    var idx = Math.min(top.length - 1, Math.floor((g + 0.5) * top.length / 4));
+    ghostSpawns.push({ x: top[idx].x, y: top[idx].y });
+  }
+  var corners = [
+    {x: PLAY_MIN_X, y: PLAY_MIN_Y},
+    {x: PLAY_MAX_X, y: PLAY_MIN_Y},
+    {x: PLAY_MIN_X, y: PLAY_MAX_Y},
+    {x: PLAY_MAX_X, y: PLAY_MAX_Y}
+  ];
+  var occupied = {};
+  occupied[pacSpawn.x + ',' + pacSpawn.y] = true;
+  for (var g2 = 0; g2 < ghostSpawns.length; g2++) {
+    occupied[ghostSpawns[g2].x + ',' + ghostSpawns[g2].y] = true;
+  }
+  var pellets = [];
+  for (var c = 0; c < corners.length; c++) {
+    var corner = corners[c];
+    var best = null, bestD = Infinity;
+    for (var w = 0; w < walkables.length; w++) {
+      var cell = walkables[w];
+      if (occupied[cell.x + ',' + cell.y]) continue;
+      var d = Math.abs(cell.x - corner.x) + Math.abs(cell.y - corner.y);
+      if (d < bestD) { bestD = d; best = cell; }
+    }
+    if (best) {
+      pellets.push(best);
+      occupied[best.x + ',' + best.y] = true;
+    }
+  }
+  for (var y3 = PLAY_MIN_Y; y3 <= PLAY_MAX_Y; y3++) {
+    for (var x3 = PLAY_MIN_X; x3 <= PLAY_MAX_X; x3++) {
+      if (grid[y3][x3] === 0) grid[y3][x3] = 2;
+    }
+  }
+  grid[pacSpawn.y][pacSpawn.x] = 0;
+  for (var g3 = 0; g3 < ghostSpawns.length; g3++) {
+    grid[ghostSpawns[g3].y][ghostSpawns[g3].x] = 0;
+  }
+  for (var pp = 0; pp < pellets.length; pp++) {
+    grid[pellets[pp].y][pellets[pp].x] = 3;
+  }
+  spawnData = { pacman: pacSpawn, ghosts: ghostSpawns };
+}
+
+function updateScoreUI() {
+  document.getElementById('score').textContent = 'Очки: ' + score;
+}
+
+function countFood() {
+  var c = 0;
+  for (var y = 0; y < ROWS; y++)
+    for (var x = 0; x < COLS; x++)
+      if (grid[y][x] === 2 || grid[y][x] === 3) c++;
+  return c;
+}
+
+function walkable(x, y) {
+  if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return false;
+  return grid[y][x] !== 1;
+}
+
+function canMoveFrom(cx, cy, d) {
+  if (d.x === 0 && d.y === 0) return false;
+  return walkable(cx + d.x, cy + d.y);
+}
+
+function ghostTooClose(nx, ny, selfIdx) {
+  for (var i = 0; i < ghosts.length; i++) {
+    if (i === selfIdx) continue;
+    if (ghosts[i].eatenTimer > 0) continue;
+    var dx = ghosts[i].x - nx;
+    var dy = ghosts[i].y - ny;
+    if (dx*dx + dy*dy < GHOST_COLLISION_DIST * GHOST_COLLISION_DIST) return true;
+  }
+  return false;
+}
+
+function ghostTarget(g, idx) {
+  var px = pacman.x, py = pacman.y;
+  var pdx = pacman.dir.x, pdy = pacman.dir.y;
+  if (ghostModes[idx] === 'scatter') return SCATTER_CORNERS[idx];
+  if (idx === 0) return {x: px, y: py};
+  if (idx === 1) return {x: px + pdx * 4, y: py + pdy * 4};
+  if (idx === 2) {
+    var bx = ghosts[0].x, by = ghosts[0].y;
+    var ax = px + pdx * 2, ay = py + pdy * 2;
+    return {x: ax + (ax - bx), y: ay + (ay - by)};
+  }
+  var dx = g.x - px, dy = g.y - py;
+  if (dx*dx + dy*dy > 64) return {x: px, y: py};
+  return SCATTER_CORNERS[3];
+}
+
+function chooseGhostDir(g, idx) {
+  var cx = Math.round(g.x), cy = Math.round(g.y);
+  var dirs = [
+    {x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}
+  ].filter(function(d){
+    if (!canMoveFrom(cx, cy, d)) return false;
+    if (ghostTooClose(cx + d.x, cy + d.y, idx)) return false;
+    return true;
+  });
+  if (dirs.length === 0) {
+    dirs = [
+      {x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}
+    ].filter(function(d){ return canMoveFrom(cx, cy, d); });
+  }
+  if (dirs.length === 0) { g.dir = {x:0,y:0}; return; }
+  var forward = dirs.filter(function(d){ return !(d.x === -g.dir.x && d.y === -g.dir.y); });
+  var pool = forward.length > 0 ? forward : dirs;
+  if (frightenedTimer > 0) {
+    g.dir = pool[Math.floor(Math.random() * pool.length)];
+    return;
+  }
+  var target = ghostTarget(g, idx);
+  var best = pool[0], bestDist = Infinity;
+  for (var i = 0; i < pool.length; i++) {
+    var d = pool[i];
+    var dx = (cx + d.x) - target.x;
+    var dy = (cy + d.y) - target.y;
+    var dist = dx*dx + dy*dy;
+    if (dist < bestDist) { bestDist = dist; best = d; }
+  }
+  g.dir = best;
+}
+
+function giftKillNearestGhost() {
+  var closestIdx = -1, closestDist = Infinity;
+  for (var ci = 0; ci < ghosts.length; ci++) {
+    if (ghosts[ci].eatenTimer > 0) continue;
+    var cdd = Math.hypot(ghosts[ci].x - pacman.x, ghosts[ci].y - pacman.y);
+    if (cdd < closestDist) { closestDist = cdd; closestIdx = ci; }
+  }
+  if (closestIdx >= 0) {
+    score += 300;
+    updateScoreUI();
+    ghosts[closestIdx].eatenTimer = GHOST_RESPAWN_TIME;
+    ghosts[closestIdx].x = ghosts[closestIdx].homeX;
+    ghosts[closestIdx].y = ghosts[closestIdx].homeY;
+    ghosts[closestIdx].dir = {x:0,y:0};
+  }
+}
+
+function giftTeleportGhosts() {
+  for (var i = 0; i < ghosts.length; i++) {
+    if (ghosts[i].eatenTimer > 0) continue;
+    ghosts[i].x = ghosts[i].homeX;
+    ghosts[i].y = ghosts[i].homeY;
+    ghosts[i].dir = {x:0,y:0};
+    chooseGhostDir(ghosts[i], i);
+  }
+}
+
+function giftTurbo() {
+  frightenedTimer = FRIGHT_TIME;
+  for (var i = 0; i < ghosts.length; i++) {
+    if (ghosts[i].eatenTimer > 0) continue;
+    ghosts[i].dir.x = -ghosts[i].dir.x;
+    ghosts[i].dir.y = -ghosts[i].dir.y;
+  }
+}
+
+var GIFT_EVENTS = [
+  { name: '+500 ОЧКОВ!', icon: '💰', color: '#ffcc00',
+    action: function() { score += 500; updateScoreUI(); } },
+  { name: 'ТУРБО!', icon: '⚡', color: '#77ccff',
+    action: function() { giftTurbo(); } },
+  { name: 'ЗАМОРОЗКА!', icon: '❄', color: '#88ddff',
+    action: function() { ghostFreezeTimer = 5; } },
+  { name: 'УСКОРЕНИЕ!', icon: '🏃', color: '#99ff66',
+    action: function() { pacmanSpeedBoostTimer = 8; } },
+  { name: 'ТЕЛЕПОРТ!', icon: '🌀', color: '#cc88ff',
+    action: function() { giftTeleportGhosts(); } },
+  { name: 'ЯБЛОЧНЫЙ ДОЖДЬ!', icon: '🍎', color: '#ff5577',
+    action: function() { for (var n = 0; n < 4; n++) spawnApple(); } },
+  { name: 'АРСЕНАЛ!', icon: '⚔', color: '#cc66ff',
+    action: function() { for (var n = 0; n < 2; n++) spawnBattleApple(); } },
+  { name: 'ПРИЗРАК ДОЛОЙ!', icon: '💀', color: '#ff6688',
+    action: function() { giftKillNearestGhost(); } }
+];
+
+function triggerGiftEvent() {
+  var ev = GIFT_EVENTS[Math.floor(Math.random() * GIFT_EVENTS.length)];
+  eventMessage = ev.icon + ' ' + ev.name;
+  eventMessageColor = ev.color;
+  eventMessageTimer = 2.5;
+  ev.action();
+}
+
+function reset() {
+  initGrid();
+  var colors = ['#e33', '#f9c', '#3cf', '#fa5'];
+  pacman = {
+    x: spawnData.pacman.x, y: spawnData.pacman.y,
+    dir: {x:0,y:0}, next: {x:0,y:0}, mouth: 0
+  };
+  var pd = [{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}].filter(function(d){
+    return canMoveFrom(pacman.x, pacman.y, d);
+  });
+  if (pd.length > 0) pacman.dir = pd[Math.floor(Math.random() * pd.length)];
+
+  ghosts = [];
+  for (var i = 0; i < spawnData.ghosts.length; i++) {
+    var sp = spawnData.ghosts[i];
+    ghosts.push({
+      x: sp.x, y: sp.y,
+      homeX: sp.x, homeY: sp.y,
+      dir: {x:0,y:0},
+      color: colors[i % colors.length],
+      eatenTimer: 0,
+      slowTimer: 0
+    });
+  }
+  for (var i2 = 0; i2 < ghosts.length; i2++) chooseGhostDir(ghosts[i2], i2);
+
+  apples = [];
+  battleApples = [];
+  gifts = [];
+  appleSpawnTimer = 5;
+  battleAppleSpawnTimer = 8;
+  giftSpawnTimer = 10;
+
+  pacmanSpeedBoostTimer = 0;
+  ghostFreezeTimer = 0;
+
+  eventMessage = '';
+  eventMessageTimer = 0;
+
+  ghostModes = ['scatter','scatter','scatter','scatter'];
+  modeTimer = 0;
+  modeScheduleIdx = 0;
+  frightenedTimer = 0;
+  ghostEatenFlash = 0;
+
+  score = 0;
+  gameOver = false;
+  win = false;
+  lastFrameTime = 0;
+  document.getElementById('msg').style.display = 'none';
+  updateScoreUI();
+}
+
+function cellOccupied(x, y) {
+  if (Math.abs(pacman.x - x) < 0.8 && Math.abs(pacman.y - y) < 0.8) return true;
+  for (var i = 0; i < ghosts.length; i++) {
+    if (ghosts[i].eatenTimer > 0) continue;
+    if (Math.abs(ghosts[i].x - x) < 0.8 && Math.abs(ghosts[i].y - y) < 0.8) return true;
+  }
+  for (var j = 0; j < apples.length; j++) {
+    if (apples[j].x === x && apples[j].y === y) return true;
+  }
+  for (var b = 0; b < battleApples.length; b++) {
+    if (battleApples[b].x === x && battleApples[b].y === y) return true;
+  }
+  for (var g2 = 0; g2 < gifts.length; g2++) {
+    if (gifts[g2].x === x && gifts[g2].y === y) return true;
+  }
+  return false;
+}
+
+function findFreeCells() {
+  var free = [];
+  for (var y = PLAY_MIN_Y; y <= PLAY_MAX_Y; y++) {
+    for (var x = PLAY_MIN_X; x <= PLAY_MAX_X; x++) {
+      if (grid[y][x] !== 1 && grid[y][x] !== 2 && grid[y][x] !== 3 && !cellOccupied(x, y)) {
+        free.push({x: x, y: y});
+      }
+    }
+  }
+  return free;
+}
+
+function spawnApple() {
+  var free = findFreeCells();
+  if (free.length === 0) return;
+  var pick = free[Math.floor(Math.random() * free.length)];
+  apples.push({ x: pick.x, y: pick.y, timer: APPLE_LIFETIME });
+}
+
+function spawnBattleApple() {
+  var free = findFreeCells();
+  if (free.length === 0) return;
+  var pick = free[Math.floor(Math.random() * free.length)];
+  battleApples.push({ x: pick.x, y: pick.y, timer: BATTLE_APPLE_LIFETIME });
+}
+
+function spawnGift() {
+  var free = findFreeCells();
+  if (free.length === 0) return;
+  var pick = free[Math.floor(Math.random() * free.length)];
+  gifts.push({ x: pick.x, y: pick.y, timer: GIFT_LIFETIME });
+}
+
+function movePacman() {
+  var p = pacman;
+  if (p.next.x !== 0 || p.next.y !== 0) {
+    var cx = Math.round(p.x), cy = Math.round(p.y);
+    if (canMoveFrom(cx, cy, p.next)) {
+      if (p.next.x !== 0) p.y = cy; else p.x = cx;
+      p.dir = { x: p.next.x, y: p.next.y };
+      p.next = {x:0,y:0};
+    }
+  }
+  if (p.dir.x === 0 && p.dir.y === 0) return;
+  var cx2 = Math.round(p.x), cy2 = Math.round(p.y);
+  if (!canMoveFrom(cx2, cy2, p.dir)) { p.x = cx2; p.y = cy2; return; }
+  var speed = pacmanSpeedBoostTimer > 0 ? PAC_SPEED * PAC_SPEED_BOOST_MULT : PAC_SPEED;
+  p.x += p.dir.x * speed;
+  p.y += p.dir.y * speed;
+  if (p.x < -1) p.x = COLS;
+  if (p.x > COLS) p.x = -1;
+
+  var gx = Math.round(p.x), gy = Math.round(p.y);
+  if (gx >= 0 && gx < COLS && gy >= 0 && gy < ROWS) {
+    if (grid[gy][gx] === 2) {
+      grid[gy][gx] = 0;
+      score += 10;
+      updateScoreUI();
+      if (countFood() === 0) {
+        win = true; gameOver = true;
+        showMsg('🎄 С НОВЫМ ГОДОМ! 🎅', '#3f3');
+      }
+    } else if (grid[gy][gx] === 3) {
+      grid[gy][gx] = 0;
+      score += 50;
+      updateScoreUI();
+      frightenedTimer = FRIGHT_TIME;
+      for (var i = 0; i < 4; i++) {
+        if (ghosts[i].eatenTimer > 0) continue;
+        ghosts[i].dir.x = -ghosts[i].dir.x;
+        ghosts[i].dir.y = -ghosts[i].dir.y;
+      }
+      if (countFood() === 0) {
+        win = true; gameOver = true;
+        showMsg('🎄 С НОВЫМ ГОДОМ! 🎅', '#3f3');
+      }
+    }
+    for (var k = apples.length - 1; k >= 0; k--) {
+      var ap = apples[k];
+      if (Math.abs(ap.x - p.x) < 0.7 && Math.abs(ap.y - p.y) < 0.7) {
+        score += APPLE_SCORE;
+        updateScoreUI();
+        apples.splice(k, 1);
+        ghostEatenFlash = 25;
+      }
+    }
+    for (var bk = battleApples.length - 1; bk >= 0; bk--) {
+      var ba = battleApples[bk];
+      if (Math.abs(ba.x - p.x) < 0.7 && Math.abs(ba.y - p.y) < 0.7) {
+        battleApples.splice(bk, 1);
+        var closestIdx = -1, closestDist = Infinity;
+        for (var ci = 0; ci < ghosts.length; ci++) {
+          if (ghosts[ci].eatenTimer > 0) continue;
+          var cdd = Math.hypot(ghosts[ci].x - p.x, ghosts[ci].y - p.y);
+          if (cdd < closestDist) { closestDist = cdd; closestIdx = ci; }
+        }
+        if (closestIdx >= 0) {
+          score += BATTLE_APPLE_KILL_SCORE;
+          updateScoreUI();
+          ghostEatenFlash = 30;
+          ghosts[closestIdx].eatenTimer = GHOST_RESPAWN_TIME;
+          ghosts[closestIdx].x = ghosts[closestIdx].homeX;
+          ghosts[closestIdx].y = ghosts[closestIdx].homeY;
+          ghosts[closestIdx].dir = {x:0,y:0};
+        } else {
+          score += APPLE_SCORE;
+          updateScoreUI();
+          ghostEatenFlash = 25;
+        }
+      }
+    }
+    for (var gj = gifts.length - 1; gj >= 0; gj--) {
+      var gft = gifts[gj];
+      if (Math.abs(gft.x - p.x) < 0.7 && Math.abs(gft.y - p.y) < 0.7) {
+        gifts.splice(gj, 1);
+        triggerGiftEvent();
+      }
+    }
+  }
+  p.mouth = (p.mouth + 0.18) % (Math.PI * 2);
+}
+
+function moveGhost(g, idx) {
+  if (g.eatenTimer > 0) return;
+  if (ghostFreezeTimer > 0) return;
+  if (g.dir.x === 0 && g.dir.y === 0) {
+    chooseGhostDir(g, idx);
+    if (g.dir.x === 0 && g.dir.y === 0) return;
+  }
+  var baseSpeed = frightenedTimer > 0 ? GHOST_SPEED * FRIGHT_SPEED_MULT : GHOST_SPEED;
+  if (g.slowTimer > 0) baseSpeed *= GHOST_SLOW_MULT;
+  var remaining = baseSpeed;
+  var iter = 0;
+  while (remaining > 0.0001 && iter < 100) {
+    iter++;
+    var cx = Math.round(g.x), cy = Math.round(g.y);
+    var atCenter = Math.abs(g.x - cx) < 0.0001 && Math.abs(g.y - cy) < 0.0001;
+    if (atCenter) {
+      g.x = cx; g.y = cy;
+      chooseGhostDir(g, idx);
+      if (g.dir.x === 0 && g.dir.y === 0) return;
+    }
+    var distToBoundary;
+    if (g.dir.x !== 0) {
+      if (g.dir.x > 0) distToBoundary = Math.ceil(g.x + 0.0001) - g.x;
+      else distToBoundary = g.x - (Math.ceil(g.x - 0.0001) - 1);
+    } else {
+      if (g.dir.y > 0) distToBoundary = Math.ceil(g.y + 0.0001) - g.y;
+      else distToBoundary = g.y - (Math.ceil(g.y - 0.0001) - 1);
+    }
+    if (distToBoundary < 0.0001) distToBoundary = 1;
+    var step = Math.min(remaining, distToBoundary);
+    var nx = g.x + g.dir.x * step;
+    var ny = g.y + g.dir.y * step;
+    if (ghostTooClose(nx, ny, idx)) {
+      if (g.slowTimer <= 0) g.slowTimer = GHOST_SLOW_DURATION;
+      g.x = Math.round(g.x);
+      g.y = Math.round(g.y);
+      chooseGhostDir(g, idx);
+      break;
+    }
+    g.x = nx;
+    g.y = ny;
+    remaining -= step;
+    if (step >= distToBoundary - 0.0001) {
+      g.x = Math.round(g.x);
+      g.y = Math.round(g.y);
+    }
+  }
+  if (g.x < -1) g.x = COLS;
+  if (g.x > COLS) g.x = -1;
+  var dist2 = Math.hypot(g.x - pacman.x, g.y - pacman.y);
+  if (dist2 < 0.7) {
+    if (frightenedTimer > 0) {
+      score += 200;
+      updateScoreUI();
+      ghostEatenFlash = 30;
+      g.eatenTimer = GHOST_RESPAWN_TIME;
+      g.x = g.homeX;
+      g.y = g.homeY;
+      g.dir = {x:0,y:0};
+    } else {
+      gameOver = true;
+      showMsg('👻 Ой! Тебя поймал призрак!', '#f44');
+    }
+  }
+}
+
+function showMsg(title, color) {
+  var m = document.getElementById('msg');
+  var t = document.getElementById('msgTitle');
+  t.textContent = title;
+  t.style.color = color || '#fff';
+  t.style.textShadow = '0 0 20px ' + (color || '#fff');
+  m.style.display = 'flex';
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ============ НОВОГОДНИЕ ЭЛЕМЕНТЫ РИСОВАНИЯ ============
+function drawTree(cx, cy, scale, phase) {
+  // Ёлка — три зелёных треугольника и звезда сверху
+  var s = scale;
+  var sway = Math.sin(Date.now() / 800 + phase) * 0.5;
+  ctx.save();
+  ctx.translate(cx, cy + sway);
+
+  // ствол
+  ctx.fillStyle = '#5a3a1a';
+  ctx.fillRect(-s*0.10, s*0.55, s*0.20, s*0.30);
+
+  // три яруса
+  for (var i = 0; i < 3; i++) {
+    var w = s * (1.0 - i*0.25);
+    var yy = -s*0.55 + i * s*0.40;
+    ctx.beginPath();
+    ctx.moveTo(0, yy - s*0.40);
+    ctx.lineTo(-w, yy + s*0.25);
+    ctx.lineTo(w, yy + s*0.25);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 === 0 ? '#1f7a3a' : '#2a9a4a';
+    ctx.fill();
+    // снежок на ветках
+    ctx.beginPath();
+    ctx.arc(-w*0.5, yy + s*0.10, s*0.06, 0, Math.PI*2);
+    ctx.arc(w*0.5, yy + s*0.15, s*0.06, 0, Math.PI*2);
+    ctx.arc(0, yy + s*0.22, s*0.06, 0, Math.PI*2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  }
+
+  // звезда
+  var starPulse = 0.5 + 0.5 * Math.sin(Date.now() / 300 + phase);
+  ctx.shadowColor = '#ffcc00';
+  ctx.shadowBlur = 10 + starPulse * 8;
+  ctx.fillStyle = '#ffee44';
+  ctx.beginPath();
+  for (var p = 0; p < 5; p++) {
+    var a1 = -Math.PI/2 + p * 2 * Math.PI / 5;
+    var a2 = a1 + Math.PI / 5;
+    var rO = s*0.22, rI = s*0.10;
+    if (p === 0) ctx.moveTo(Math.cos(a1)*rO, -s*0.95 + Math.sin(a1)*rO);
+    else ctx.lineTo(Math.cos(a1)*rO, -s*0.95 + Math.sin(a1)*rO);
+    ctx.lineTo(Math.cos(a2)*rI, -s*0.95 + Math.sin(a2)*rI);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.restore();
+}
+
+function drawSnowman(cx, cy, scale) {
+  var s = scale;
+  // три снежных шара
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(cx, cy + s*0.5, s*0.35, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy + s*0.05, s*0.28, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy - s*0.35, s*0.22, 0, Math.PI*2); ctx.fill();
+
+  // глазки
+  ctx.fillStyle = '#111';
+  ctx.beginPath(); ctx.arc(cx - s*0.07, cy - s*0.40, s*0.025, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + s*0.07, cy - s*0.40, s*0.025, 0, Math.PI*2); ctx.fill();
+
+  // нос-морковка
+  ctx.fillStyle = '#ff8800';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - s*0.33);
+  ctx.lineTo(cx + s*0.18, cy - s*0.28);
+  ctx.lineTo(cx, cy - s*0.24);
+  ctx.closePath();
+  ctx.fill();
+
+  // пуговицы
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.arc(cx, cy + s*0.0, s*0.03, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy + s*0.10, s*0.03, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy + s*0.20, s*0.03, 0, Math.PI*2); ctx.fill();
+
+  // ведро на голове
+  ctx.fillStyle = '#445';
+  ctx.beginPath();
+  ctx.moveTo(cx - s*0.18, cy - s*0.52);
+  ctx.lineTo(cx + s*0.18, cy - s*0.52);
+  ctx.lineTo(cx + s*0.22, cy - s*0.75);
+  ctx.lineTo(cx - s*0.22, cy - s*0.75);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawGarland() {
+  var t = Date.now() / 1000;
+  for (var i = 0; i < garland.length; i++) {
+    var gl = garland[i];
+    var px = gl.x * TILE + TILE/2;
+    var py = gl.edge === 'top' ? -6 : canvas.height + 6;
+    var blink = 0.4 + 0.6 * Math.abs(Math.sin(t * 2 + gl.phase));
+    ctx.beginPath();
+    ctx.arc(px, py, 5, 0, Math.PI*2);
+    ctx.fillStyle = gl.color;
+    ctx.shadowColor = gl.color;
+    ctx.shadowBlur = 10 * blink;
+    ctx.globalAlpha = blink;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+  }
+}
+
+function drawCanvasSnow() {
+  for (var i = 0; i < canvasSnow.length; i++) {
+    var s = canvasSnow[i];
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,' + s.a + ')';
+    ctx.fill();
+  }
+}
+
+function drawStars() {
+  var t = Date.now() / 1000;
+  for (var i = 0; i < stars.length; i++) {
+    var s = stars[i];
+    var tw = 0.3 + 0.7 * Math.abs(Math.sin(t * 1.5 + s.tw));
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r * tw, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(200,220,255,' + tw + ')';
+    ctx.fill();
+  }
+}
+
+function updateCanvasSnow() {
+  for (var i = 0; i < canvasSnow.length; i++) {
+    var s = canvasSnow[i];
+    s.y += s.vy;
+    s.x += s.vx;
+    if (s.y > canvas.height + 5) { s.y = -5; s.x = Math.random() * canvas.width; }
+    if (s.x < -5) s.x = canvas.width + 5;
+    if (s.x > canvas.width + 5) s.x = -5;
+  }
+}
+
+// ============ ОТРИСОВКА ЯБЛОК И ПОДАРКОВ ============
+function drawApple(px, py) {
+  ctx.beginPath();
+  ctx.arc(px, py + 1, TILE * 0.30, 0, Math.PI * 2);
+  ctx.fillStyle = '#e0162b';
+  ctx.shadowColor = '#ff3355';
+  ctx.shadowBlur = 12;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.beginPath();
+  ctx.arc(px - TILE*0.10, py - TILE*0.08, TILE*0.08, 0, Math.PI*2);
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(px, py - TILE*0.25);
+  ctx.lineTo(px + 1, py - TILE*0.38);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#5a3a1a';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(px + TILE*0.10, py - TILE*0.34, TILE*0.10, TILE*0.05, -Math.PI/6, 0, Math.PI*2);
+  ctx.fillStyle = '#2ea84a';
+  ctx.fill();
+}
+
+function drawBattleApple(px, py) {
+  var pulse = 0.5 + 0.5 * Math.sin(Date.now() / 120);
+  ctx.beginPath();
+  ctx.arc(px, py + 1, TILE * 0.32 + pulse * 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#9933ff';
+  ctx.shadowColor = '#cc66ff';
+  ctx.shadowBlur = 16 + pulse * 10;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.beginPath();
+  ctx.arc(px - TILE*0.10, py - TILE*0.08, TILE*0.08, 0, Math.PI*2);
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(px - 1, py - TILE*0.28);
+  ctx.lineTo(px + TILE*0.10, py - TILE*0.04);
+  ctx.lineTo(px + 2, py - TILE*0.04);
+  ctx.lineTo(px + TILE*0.08, py + TILE*0.18);
+  ctx.lineTo(px - TILE*0.10, py - TILE*0.02);
+  ctx.lineTo(px - 1, py - TILE*0.02);
+  ctx.closePath();
+  ctx.fillStyle = '#ffee00';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(px, py - TILE*0.30);
+  ctx.lineTo(px + 1, py - TILE*0.42);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#5a3a1a';
+  ctx.stroke();
+}
+
+function drawGift(px, py) {
+  var pulse = 0.5 + 0.5 * Math.sin(Date.now() / 130);
+  var size = TILE * 0.36;
+  ctx.beginPath();
+  ctx.arc(px, py, TILE * 0.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,220,100,' + (0.15 + pulse * 0.2) + ')';
+  ctx.fill();
+  ctx.fillStyle = '#cc2244';
+  ctx.shadowColor = '#ffcc00';
+  ctx.shadowBlur = 12 + pulse * 8;
+  ctx.fillRect(px - size, py - size*0.7, size*2, size*1.5);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffdd00';
+  ctx.fillRect(px - size*0.22, py - size*0.7, size*0.44, size*1.5);
+  ctx.fillRect(px - size, py - size*0.18, size*2, size*0.36);
+  ctx.beginPath();
+  ctx.arc(px - size*0.35, py - size*0.85, size*0.28, 0, Math.PI*2);
+  ctx.arc(px + size*0.35, py - size*0.85, size*0.28, 0, Math.PI*2);
+  ctx.fillStyle = '#ffdd00';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(px, py - size*0.85, size*0.18, 0, Math.PI*2);
+  ctx.fillStyle = '#ffee88';
+  ctx.fill();
+}
+
+// ============ ОТРИСОВКА ============
+function draw() {
+  // ФОН: тёмное небо с мерцающими звёздами
+  var bgGrad = ctx.createRadialGradient(canvas.width/2, 0, 0, canvas.width/2, 0, canvas.height);
+  bgGrad.addColorStop(0, '#0e1a44');
+  bgGrad.addColorStop(0.6, '#060a20');
+  bgGrad.addColorStop(1, '#02030a');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  drawStars();
+
+  if (frightenedTimer > 0) {
+    ctx.fillStyle = 'rgba(40,60,180,0.12)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  if (ghostFreezeTimer > 0) {
+    ctx.fillStyle = 'rgba(100,200,255,0.08)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // Стены — снежные
+  for (var y = 0; y < ROWS; y++) {
+    for (var x = 0; x < COLS; x++) {
+      var px = x * TILE, py = y * TILE;
+      if (grid[y][x] === 1) {
+        ctx.fillStyle = '#d8e8ff';
+        roundRect(px + 2, py + 2, TILE - 4, TILE - 4, 6);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(120,180,255,.35)';
+        roundRect(px + 5, py + 5, TILE - 10, TILE - 10, 4);
+        ctx.fill();
+        // снежинка на стене
+        ctx.fillStyle = 'rgba(255,255,255,.5)';
+        ctx.font = 'bold 10px Trebuchet MS';
+        ctx.textAlign = 'center';
+        ctx.fillText('❄', px + TILE/2, py + TILE/2 + 3);
+        ctx.textAlign = 'left';
+      } else if (grid[y][x] === 2) {
+        // мандаринка с листиком
+        ctx.beginPath();
+        ctx.arc(px + TILE/2, py + TILE/2, TILE * 0.20, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff9f1a';
+        ctx.shadowColor = '#ffb04a';
+        ctx.shadowBlur = 4;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        // блик
+        ctx.beginPath();
+        ctx.arc(px + TILE/2 - 2, py + TILE/2 - 2, TILE*0.05, 0, Math.PI*2);
+        ctx.fillStyle = 'rgba(255,255,220,.8)';
+        ctx.fill();
+        // листик
+        ctx.beginPath();
+        ctx.ellipse(px + TILE/2 + 2, py + TILE/2 - TILE*0.20, 3, 1.5, -Math.PI/4, 0, Math.PI*2);
+        ctx.fillStyle = '#2ea84a';
+        ctx.fill();
+      } else if (grid[y][x] === 3) {
+        // ёлочный шар — турбо-мандаринка
+        var pulse = 0.5 + 0.5 * Math.sin(Date.now() / 150);
+        ctx.beginPath();
+        ctx.arc(px + TILE/2, py + TILE/2, TILE * 0.28 + pulse * 2, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff2255';
+        ctx.shadowColor = '#ff0088';
+        ctx.shadowBlur = 18 + pulse * 12;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        // крепление на ёлку
+        ctx.beginPath();
+        ctx.arc(px + TILE/2, py + TILE/2 - TILE*0.28, 3, 0, Math.PI*2);
+        ctx.fillStyle = '#ffdd00';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(px + TILE/2 - 2, py + TILE/2 - 2, TILE * 0.09, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.95)';
+        ctx.fill();
+      }
+    }
+  }
+
+  // Декор — ёлки и снеговики в нижней декор-зоне (строки 19-20)
+  var decoY19 = 19 * TILE + TILE/2;
+  var decoY20 = 20 * TILE + TILE/2;
+  drawTree(TILE * 2, decoY19 + 2, 16, 0);
+  drawTree(TILE * 5.5, decoY19 + 2, 14, 1.2);
+  drawSnowman(TILE * 8.5, decoY19, 10);
+  drawTree(TILE * 11.5, decoY19 + 2, 15, 2.1);
+  drawTree(TILE * 15, decoY19 + 2, 16, 3.4);
+  drawSnowman(TILE * 17, decoY19, 10);
+
+  // Яблоки, боевые яблоки, подарки
+  for (var ai = 0; ai < apples.length; ai++) {
+    var a = apples[ai];
+    if (a.timer < 3 && Math.floor(a.timer * 4) % 2 === 0) continue;
+    drawApple(a.x * TILE + TILE/2, a.y * TILE + TILE/2);
+  }
+  for (var bi = 0; bi < battleApples.length; bi++) {
+    var ba = battleApples[bi];
+    if (ba.timer < 3 && Math.floor(ba.timer * 4) % 2 === 0) continue;
+    drawBattleApple(ba.x * TILE + TILE/2, ba.y * TILE + TILE/2);
+  }
+  for (var gfi = 0; gfi < gifts.length; gfi++) {
+    var gft = gifts[gfi];
+    if (gft.timer < 3 && Math.floor(gft.timer * 4) % 2 === 0) continue;
+    drawGift(gft.x * TILE + TILE/2, gft.y * TILE + TILE/2);
+  }
+
+  // Пакман — Дед Мороз
+  var ppx = pacman.x * TILE + TILE/2;
+  var ppy = pacman.y * TILE + TILE/2;
+  var ang = Math.atan2(pacman.dir.y, pacman.dir.x);
+  var open = (pacman.dir.x === 0 && pacman.dir.y === 0) ? 0.25 : Math.abs(Math.sin(pacman.mouth)) * 0.6 + 0.1;
+
+  // тело Пакмана
+  ctx.beginPath();
+  ctx.moveTo(ppx, ppy);
+  ctx.arc(ppx, ppy, TILE * 0.42, ang + open * Math.PI, ang - open * Math.PI + Math.PI * 2);
+  ctx.closePath();
+  ctx.fillStyle = '#ffe033';
+  if (pacmanSpeedBoostTimer > 0) {
+    ctx.shadowColor = '#66ff66';
+    ctx.shadowBlur = 20;
+  }
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Борода Деда Мороза — белый полукруг снизу
+  ctx.beginPath();
+  ctx.arc(ppx, ppy + TILE*0.08, TILE * 0.32, 0, Math.PI);
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fill();
+
+  // Шапка
+  ctx.beginPath();
+  ctx.arc(ppx, ppy - TILE*0.15, TILE * 0.40, Math.PI, 0);
+  ctx.fillStyle = '#e33';
+  ctx.fill();
+  // Белая опушка шапки
+  ctx.beginPath();
+  ctx.arc(ppx, ppy - TILE*0.15, TILE * 0.40, Math.PI, 0);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  // Помпон
+  ctx.beginPath();
+  ctx.arc(ppx + TILE*0.30, ppy - TILE*0.42, TILE*0.11, 0, Math.PI*2);
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = '#ffffff';
+  ctx.shadowBlur = 6;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Призраки с колпачками
+  for (var gi = 0; gi < ghosts.length; gi++) {
+    var g = ghosts[gi];
+
+    if (g.eatenTimer > 0) {
+      var hx = g.homeX * TILE + TILE/2;
+      var hy = g.homeY * TILE + TILE/2;
+      ctx.fillStyle = 'rgba(180,180,255,0.5)';
+      ctx.beginPath();
+      ctx.arc(hx, hy, TILE * 0.30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 12px Trebuchet MS';
+      ctx.textAlign = 'center';
+      ctx.fillText('🎁' + Math.ceil(g.eatenTimer) + 'с', hx, hy + 4);
+      ctx.textAlign = 'left';
+      continue;
+    }
+
+    var gx = g.x * TILE + TILE/2;
+    var gy = g.y * TILE + TILE/2;
+    var r = TILE * 0.40;
+
+    var bodyColor = g.color;
+    var isFrightened = frightenedTimer > 0;
+    var isFrozen = ghostFreezeTimer > 0;
+    var isSlowed = g.slowTimer > 0;
+    var blinking = false;
+
+    if (isFrightened) {
+      if (frightenedTimer < 2) {
+        blinking = Math.floor(frightenedTimer * 4) % 2 === 0;
+        bodyColor = blinking ? '#ffffff' : '#2144cc';
+      } else {
+        bodyColor = '#2144cc';
+      }
+    } else if (isFrozen) {
+      bodyColor = '#88ddff';
+    }
+
+    if (isSlowed && !isFrightened) {
+      ctx.shadowColor = '#aa44ff';
+      ctx.shadowBlur = 14;
+    }
+
+    ctx.beginPath();
+    ctx.arc(gx, gy - r*0.2, r, Math.PI, 0);
+    ctx.lineTo(gx + r, gy + r*0.7);
+    ctx.quadraticCurveTo(gx + r*0.66, gy + r*0.45, gx + r*0.33, gy + r*0.7);
+    ctx.quadraticCurveTo(gx, gy + r*0.45, gx - r*0.33, gy + r*0.7);
+    ctx.quadraticCurveTo(gx - r*0.66, gy + r*0.45, gx - r, gy + r*0.7);
+    ctx.closePath();
+    ctx.fillStyle = bodyColor;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    if (isFrozen) {
+      // сосульки
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(gx, gy - r*0.85, r*0.15, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gx - r*0.5, gy - r*0.7, r*0.10, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gx + r*0.5, gy - r*0.7, r*0.10, 0, Math.PI*2); ctx.fill();
+    }
+
+    if (isFrightened && !blinking) {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(gx - r*0.35, gy - r*0.2, r*0.18, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gx + r*0.35, gy - r*0.2, r*0.18, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(gx - r*0.5, gy + r*0.35);
+      for (var k = 0; k < 4; k++) {
+        ctx.lineTo(gx - r*0.5 + (k+1)*(r*0.25), gy + r*0.35 + (k%2===0 ? -r*0.12 : r*0.12));
+      }
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(gx - r*0.35, gy - r*0.2, r*0.22, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gx + r*0.35, gy - r*0.2, r*0.22, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#113';
+      var eyeDX = g.dir.x * r * 0.1, eyeDY = g.dir.y * r * 0.1;
+      ctx.beginPath(); ctx.arc(gx - r*0.35 + eyeDX, gy - r*0.2 + eyeDY, r*0.11, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gx + r*0.35 + eyeDX, gy - r*0.2 + eyeDY, r*0.11, 0, Math.PI*2); ctx.fill();
+    }
+
+    // Колпачок Деда Мороза с помпоном
+    if (!isFrightened && !isFrozen) {
+      ctx.beginPath();
+      ctx.arc(gx, gy - r*0.75, r*0.35, Math.PI, 0);
+      ctx.fillStyle = '#e33';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(gx + r*0.25, gy - r*0.95, r*0.13, 0, Math.PI*2);
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#ffffff';
+      ctx.shadowBlur = 5;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    // бейдж замедления
+    if (isSlowed) {
+      ctx.save();
+      ctx.fillStyle = '#cc66ff';
+      ctx.font = 'bold 11px Trebuchet MS';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = '#cc66ff';
+      ctx.shadowBlur = 8;
+      ctx.fillText('🐌' + Math.ceil(g.slowTimer) + 'с', gx, gy - TILE*0.7);
+      ctx.restore();
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // Индикаторы
+  var rightX = canvas.width - 100;
+  var rightY = 18;
+  if (frightenedTimer > 0) {
+    ctx.fillStyle = '#7cf';
+    ctx.font = 'bold 12px Trebuchet MS';
+    ctx.fillText('⚡ ТУРБО: ' + frightenedTimer.toFixed(1) + 'с', rightX, rightY);
+    rightY += 18;
+  }
+  if (ghostFreezeTimer > 0) {
+    ctx.fillStyle = '#88ddff';
+    ctx.font = 'bold 12px Trebuchet MS';
+    ctx.fillText('❄ ФРИЗ: ' + ghostFreezeTimer.toFixed(1) + 'с', rightX, rightY);
+    rightY += 18;
+  }
+  if (pacmanSpeedBoostTimer > 0) {
+    ctx.fillStyle = '#99ff66';
+    ctx.font = 'bold 12px Trebuchet MS';
+    ctx.fillText('🏃 БУСТ: ' + pacmanSpeedBoostTimer.toFixed(1) + 'с', rightX, rightY);
+    rightY += 18;
+  }
+
+  if (ghostEatenFlash > 0) {
+    var pts = ghostEatenFlash > 27 ? 200 : 100;
+    ctx.fillStyle = pts === 200 ? '#ff66cc' : '#ffaa66';
+    ctx.font = 'bold 20px Trebuchet MS';
+    ctx.fillText('+' + pts + '!', pacman.x * TILE - 10, pacman.y * TILE - 10);
+  }
+
+  if (eventMessageTimer > 0) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, eventMessageTimer);
+    ctx.fillStyle = eventMessageColor;
+    ctx.font = 'bold 24px Trebuchet MS';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = eventMessageColor;
+    ctx.shadowBlur = 20;
+    ctx.fillText(eventMessage, canvas.width / 2, 50);
+    ctx.restore();
+    ctx.textAlign = 'left';
+  }
+
+  // Счёт внизу
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 14px Trebuchet MS';
+  ctx.fillText('⭐ Счёт: ' + score, 8, canvas.height - 8);
+
+  // Счётчики снизу справа
+  var bY = canvas.height - 8;
+  var bX = canvas.width - 20;
+  ctx.textAlign = 'right';
+  if (gifts.length > 0) {
+    ctx.fillStyle = '#ffcc44';
+    ctx.font = 'bold 14px Trebuchet MS';
+    ctx.fillText('🎁' + gifts.length, bX, bY);
+    bX -= 50;
+  }
+  if (battleApples.length > 0) {
+    ctx.fillStyle = '#cc66ff';
+    ctx.font = 'bold 14px Trebuchet MS';
+    ctx.fillText('⚡' + battleApples.length, bX, bY);
+    bX -= 50;
+  }
+  if (apples.length > 0) {
+    ctx.fillStyle = '#ff5577';
+    ctx.font = 'bold 14px Trebuchet MS';
+    ctx.fillText('🍎' + apples.length, bX, bY);
+  }
+  ctx.textAlign = 'left';
+
+  // Гирлянда поверх всего
+  drawGarland();
+
+  // Снег поверх игры
+  drawCanvasSnow();
+}
+
+function loop(t) {
+  requestAnimationFrame(loop);
+  updateCanvasSnow();
+  if (gameOver) { draw(); return; }
+
+  var dt = lastFrameTime ? (t - lastFrameTime) / 1000 : 0.016;
+  lastFrameTime = t;
+  if (dt > 0.1) dt = 0.1;
+
+  if (frightenedTimer > 0) {
+    frightenedTimer -= dt;
+    if (frightenedTimer < 0) frightenedTimer = 0;
+  }
+  if (ghostFreezeTimer > 0) {
+    ghostFreezeTimer -= dt;
+    if (ghostFreezeTimer < 0) ghostFreezeTimer = 0;
+  }
+  if (pacmanSpeedBoostTimer > 0) {
+    pacmanSpeedBoostTimer -= dt;
+    if (pacmanSpeedBoostTimer < 0) pacmanSpeedBoostTimer = 0;
+  }
+  if (eventMessageTimer > 0) eventMessageTimer -= dt;
+  if (ghostEatenFlash > 0) ghostEatenFlash--;
+
+  for (var i = 0; i < ghosts.length; i++) {
+    if (ghosts[i].slowTimer > 0) {
+      ghosts[i].slowTimer -= dt;
+      if (ghosts[i].slowTimer < 0) ghosts[i].slowTimer = 0;
+    }
+    if (ghosts[i].eatenTimer > 0) {
+      ghosts[i].eatenTimer -= dt;
+      if (ghosts[i].eatenTimer <= 0) {
+        ghosts[i].eatenTimer = 0;
+        ghosts[i].x = ghosts[i].homeX;
+        ghosts[i].y = ghosts[i].homeY;
+        ghosts[i].dir = {x:0,y:0};
+        chooseGhostDir(ghosts[i], i);
+      }
+    }
+  }
+
+  appleSpawnTimer += dt;
+  if (appleSpawnTimer >= APPLE_SPAWN_INTERVAL) {
+    appleSpawnTimer = 0;
+    spawnApple();
+  }
+  for (var k = apples.length - 1; k >= 0; k--) {
+    apples[k].timer -= dt;
+    if (apples[k].timer <= 0) apples.splice(k, 1);
+  }
+
+  battleAppleSpawnTimer += dt;
+  if (battleAppleSpawnTimer >= BATTLE_APPLE_SPAWN_INTERVAL) {
+    battleAppleSpawnTimer = 0;
+    spawnBattleApple();
+  }
+  for (var bk = battleApples.length - 1; bk >= 0; bk--) {
+    battleApples[bk].timer -= dt;
+    if (battleApples[bk].timer <= 0) battleApples.splice(bk, 1);
+  }
+
+  giftSpawnTimer += dt;
+  if (giftSpawnTimer >= GIFT_SPAWN_INTERVAL) {
+    giftSpawnTimer = 0;
+    spawnGift();
+  }
+  for (var gj = gifts.length - 1; gj >= 0; gj--) {
+    gifts[gj].timer -= dt;
+    if (gifts[gj].timer <= 0) gifts.splice(gj, 1);
+  }
+
+  if (frightenedTimer <= 0) {
+    modeTimer += dt;
+    if (modeScheduleIdx < modeSchedule.length - 1 && modeTimer >= modeSchedule[modeScheduleIdx]) {
+      modeTimer = 0;
+      modeScheduleIdx++;
+      var newMode = (modeScheduleIdx % 2 === 0) ? 'scatter' : 'chase';
+      for (var i = 0; i < 4; i++) {
+        ghostModes[i] = newMode;
+        if (ghosts[i].eatenTimer > 0) continue;
+        ghosts[i].dir.x = -ghosts[i].dir.x;
+        ghosts[i].dir.y = -ghosts[i].dir.y;
+      }
+    }
+  }
+
+  movePacman();
+  for (var i = 0; i < ghosts.length; i++) moveGhost(ghosts[i], i);
+  draw();
+}
+
+var keyMap = {
+  'ArrowUp': {x:0,y:-1}, 'ArrowDown': {x:0,y:1}, 'ArrowLeft': {x:-1,y:0}, 'ArrowRight': {x:1,y:0},
+  'w': {x:0,y:-1}, 's': {x:0,y:1}, 'a': {x:-1,y:0}, 'd': {x:1,y:0},
+  'W': {x:0,y:-1}, 'S': {x:0,y:1}, 'A': {x:-1,y:0}, 'D': {x:1,y:0}
+};
+document.addEventListener('keydown', function(e) {
+  tryStartMusic();
+  var d = keyMap[e.key];
+  if (d) { e.preventDefault(); pacman.next = d; }
+});
+
+var touchStart = null;
+document.addEventListener('touchstart', function(e) {
+  tryStartMusic();
+  touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+}, {passive: true});
+document.addEventListener('touchend', function(e) {
+  if (!touchStart) return;
+  var dx = e.changedTouches[0].clientX - touchStart.x;
+  var dy = e.changedTouches[0].clientY - touchStart.y;
+  if (Math.abs(dx) < 20 && Math.abs(dy) < 20) return;
+  if (Math.abs(dx) > Math.abs(dy)) pacman.next = {x: dx > 0 ? 1 : -1, y: 0};
+  else pacman.next = {x: 0, y: dy > 0 ? 1 : -1};
+  touchStart = null;
+}, {passive: true});
+
+function restart() { reset(); }
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
